@@ -5,6 +5,11 @@ import com.pedropathing.math.Vector2D;
 import com.pedropathing.paths.Path;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 
+import dev.nextftc.robot.Mechanism;
+import dev.nextftc.robot.NextRobot;
+import dev.nextftc.telemetry.ftc.FtcTelemetry;
+import dev.nextftc.v2.pedro.PedroStructs;
+
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.panels.PanelsDashboard;
 import org.firstinspires.ftc.teamcode.subsystems.DriveSubsystem;
@@ -14,29 +19,39 @@ import org.firstinspires.ftc.teamcode.subsystems.TransferSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 import org.firstinspires.ftc.teamcode.vision.LimelightHiveVisionSubsystem;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
+
 /**
- * Top-level BioBuzz robot container that owns and coordinates every physical {@link Subsystem}
- * alongside the unified FTControl {@link PanelsDashboard}.
+ * Top-level BioBuzz {@link NextRobot} container discovered automatically by NextFTC v2's
+ * {@code RobotScanner} and injected into every {@code NextOpMode}.
  *
- * <h3>OpMode Lifecycle Integration</h3>
+ * <p>Owns and coordinates every physical {@link Subsystem} (which extends NextFTC {@link Mechanism})
+ * alongside the unified FTControl {@link PanelsDashboard} and NextFTC structured telemetry
+ * (WPILOG + AdvantageScope NetworkTables 4).
+ *
+ * <h3>NextFTC v2 + FTControl Panels Lifecycle</h3>
  * <ol>
- *   <li><b>Init</b>: Call {@link #initTeleOp(HardwareMap, Telemetry)} in TeleOp OpModes (which
- *       automatically restores the carried-over Autonomous pose from {@code PanelsPoseStore} when
- *       enabled) or {@link #initAuto(HardwareMap, Telemetry, Pose)} in Autonomous OpModes with an
- *       explicit starting field {@link Pose}. Both methods construct {@link PanelsDashboard},
- *       initialize every subsystem defensively, and push an immediate {@link #update(boolean) update(true)}
- *       so the robot appears on the Panels Field view during {@code INIT}.</li>
- *   <li><b>Loop</b>: Call {@link #update()} once per OpMode cycle. This runs {@code periodic()} on
- *       all subsystems in a deterministic order (localization &amp; vision first, then mechanisms),
- *       appends all subsystem diagnostics to {@link PanelsDashboard#getTelemetry()}, and flushes
- *       telemetry, lights, loop timing, graphs, and field drawing in a single
- *       {@link PanelsDashboard#update(com.pedropathing.follower.Follower, boolean)} call.</li>
- *   <li><b>Stop</b>: Call {@link #stop()} in {@code OpMode.stop()} to safely stop all scoring
- *       mechanisms, halt the drivetrain (saving the final pose for TeleOp carryover), and stop
- *       Limelight polling.</li>
+ *   <li><b>App Load ({@link #Robot()})</b>: Constructed once by NextFTC's scanner before any OpMode
+ *       runs. Registers Pedro Pathing geometry structs with NextFTC Telemetry and disables NextFTC's
+ *       duplicate Driver Station backend so FTControl Panels {@code JoinedTelemetry} owns the Driver
+ *       Station screen cleanly while WPILOG and AdvantageScope NT4 logging remain active.</li>
+ *   <li><b>OpMode Init</b>: Each {@code NextOpMode} calls {@link #initTeleOp(HardwareMap, Telemetry)}
+ *       or {@link #initAuto(HardwareMap, Telemetry, Pose)} to bind live hardware defensively and push
+ *       an immediate Panels Field preview.</li>
+ *   <li><b>Active Loop ({@link #periodic()})</b>: NextFTC's {@code RobotHook} calls {@link #periodic()}
+ *       (which flushes Panels telemetry/field/lights and logs structured NextFTC telemetry) and then
+ *       calls {@code periodic()} on each mechanism in deterministic {@link LinkedHashSet} order:
+ *       {@code drive -> vision -> intake -> transfer -> flywheel -> turret}.</li>
+ *   <li><b>INIT Loop ({@link #update()})</b>: During {@code disabledPeriodic()}, OpModes call
+ *       {@link #update()} to tick localization/vision and keep the Panels BIOBUZZ Field preview live.</li>
+ *   <li><b>Stop ({@link #stop()})</b>: Called in {@code NextOpMode.end()} to stop all mechanisms,
+ *       save final Pinpoint pose for Auto-to-TeleOp carryover, and stop Limelight polling.</li>
  * </ol>
  */
-public class Robot {
+public class Robot implements NextRobot {
 
     /** Mecanum drivetrain and Pinpoint localization subsystem backed by Pedro Pathing 3.0. */
     public final DriveSubsystem drive = new DriveSubsystem();
@@ -56,7 +71,50 @@ public class Robot {
     /** Limelight 3A Hive Vision v2.0.0 detector &amp; BIOBUZZ Hive Tags AprilTag subsystem. */
     public final LimelightHiveVisionSubsystem vision = new LimelightHiveVisionSubsystem();
 
+    private final Set<Mechanism> mechanisms = Collections.unmodifiableSet(
+            new LinkedHashSet<Mechanism>(Arrays.<Mechanism>asList(
+                    drive, vision, intake, transfer, flywheel, turret
+            ))
+    );
+
     private PanelsDashboard dashboard;
+
+    /**
+     * Public no-arg constructor required by NextFTC v2's {@code RobotScanner}.
+     *
+     * <p>Does not touch {@link HardwareMap} or {@link Telemetry} because NextFTC constructs the
+     * shared {@link NextRobot} instance once when TeamCode loads, before any OpMode initializes.
+     */
+    public Robot() {
+        try {
+            // Let FTControl Panels JoinedTelemetry own Driver Station rendering without duplicate lines,
+            // while keeping NextFTC WPILOG file recording and AdvantageScope NT4 streaming enabled.
+            FtcTelemetry.getConfig().driverStation = false;
+            PedroStructs.INSTANCE.registerAll(dev.nextftc.telemetry.Telemetry.getRegistry().getStructs());
+        } catch (Throwable ignored) {
+            // Safely allow pure-JVM instantiation outside Android/FTC if ever needed.
+        }
+    }
+
+    /**
+     * Returns all 6 robot mechanisms in deterministic update order for NextFTC's {@code RobotHook}.
+     *
+     * @return unmodifiable ordered set of robot {@link Mechanism}s
+     */
+    @Override
+    public Set<Mechanism> getMechanisms() {
+        return mechanisms;
+    }
+
+    /**
+     * Called automatically once per active loop by NextFTC's {@code RobotHook} right before each
+     * mechanism's {@code periodic()} runs. Publishes unified FTControl Panels dashboard telemetry,
+     * BIOBUZZ field drawing, and NextFTC structured AdvantageScope/WPILOG telemetry.
+     */
+    @Override
+    public void periodic() {
+        publishDashboardAndNextTelemetry(false);
+    }
 
     /**
      * Initializes all subsystems and the FTControl {@link PanelsDashboard} for a TeleOp OpMode.
@@ -105,8 +163,10 @@ public class Robot {
     }
 
     /**
-     * Executes one full robot control-loop update and refreshes {@link PanelsDashboard} at its
-     * configured field-drawing cadence.
+     * Executes one full robot control-loop update (all mechanism {@code periodic()} ticks plus
+     * dashboard flush). Use this during {@code disabledPeriodic()} ({@code INIT}) or in standalone
+     * non-{@code NextOpMode} utilities; active {@code NextOpMode} loops tick automatically via
+     * NextFTC's {@code RobotHook}.
      */
     public void update() {
         update(false);
@@ -115,15 +175,6 @@ public class Robot {
     /**
      * Executes one full robot control-loop update across all subsystems and flushes unified
      * telemetry, indicator lights, graphs, and field drawing to {@link PanelsDashboard}.
-     *
-     * <p>Update order:
-     * <ol>
-     *   <li>{@code periodic()} on {@link #drive}, {@link #vision}, {@link #intake},
-     *       {@link #transfer}, {@link #flywheel}, and {@link #turret}.</li>
-     *   <li>{@code addTelemetry(dashboard.getTelemetry())} on every subsystem before
-     *       {@link PanelsDashboard#update(com.pedropathing.follower.Follower, boolean)} so all
-     *       lines are flushed together in a single {@code joinedTelemetry.update()} packet.</li>
-     * </ol>
      *
      * @param forceField {@code true} to force an immediate Panels Field redraw regardless of throttle
      */
@@ -135,6 +186,16 @@ public class Robot {
         flywheel.periodic();
         turret.periodic();
 
+        publishDashboardAndNextTelemetry(forceField);
+    }
+
+    /**
+     * Publishes subsystem diagnostics to {@link PanelsDashboard} (Driver Station + Panels Web UI)
+     * and logs structured robot state to NextFTC {@link dev.nextftc.telemetry.Telemetry} (WPILOG + NT4).
+     *
+     * @param forceField {@code true} to force an immediate Panels Field redraw
+     */
+    public void publishDashboardAndNextTelemetry(boolean forceField) {
         if (dashboard != null) {
             Telemetry joinedTelemetry = dashboard.getTelemetry();
             drive.addTelemetry(joinedTelemetry);
@@ -144,6 +205,22 @@ public class Robot {
             turret.addTelemetry(joinedTelemetry);
             vision.addTelemetry(joinedTelemetry);
             dashboard.update(drive.getFollower(), forceField);
+        }
+
+        try {
+            if (drive.getFollower() != null && drive.getFollower().pose() != null) {
+                dev.nextftc.telemetry.Telemetry.log("Drive/Pose", drive.getFollower().pose());
+            }
+            dev.nextftc.telemetry.Telemetry.log("Flywheel/TargetTps", flywheel.getTargetVelocity());
+            dev.nextftc.telemetry.Telemetry.log("Flywheel/VelTps", flywheel.getAverageVelocity());
+            dev.nextftc.telemetry.Telemetry.log("Flywheel/Ready", flywheel.isAtTargetVelocity());
+            dev.nextftc.telemetry.Telemetry.log("Turret/AngleDeg", turret.getAngleDeg());
+            dev.nextftc.telemetry.Telemetry.log("Turret/TargetDeg", turret.getTargetAngleDeg());
+            dev.nextftc.telemetry.Telemetry.log("Turret/AtTarget", turret.isAtTarget());
+            dev.nextftc.telemetry.Telemetry.log("Turret/HiveTarget", getAllianceHiveLabel());
+            dev.nextftc.telemetry.Telemetry.log("Vision/HasHiveTag", vision.getBestHiveTarget() != null);
+        } catch (Throwable ignored) {
+            // Never let logging errors interrupt robot control loops.
         }
     }
 

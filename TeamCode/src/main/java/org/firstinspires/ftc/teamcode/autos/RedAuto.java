@@ -8,14 +8,16 @@ import com.pedropathing.ivy.Command;
 import com.pedropathing.ivy.groups.Groups;
 import com.pedropathing.math.Pose;
 import com.pedropathing.paths.Path;
-import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
+
+import dev.nextftc.robot.opmode.NextAutonomous;
 
 import org.firstinspires.ftc.teamcode.commands.ScoringCommands;
+import org.firstinspires.ftc.teamcode.hardware.Robot;
 import org.firstinspires.ftc.teamcode.hardware.RobotConstants;
 
 /**
  * Competition starter Autonomous OpMode for the <b>Red Alliance</b> on the 144" x 144" BIOBUZZ
- * field using Pedro Pathing 3.0 and Ivy 1.1.1.
+ * field using <b>NextFTC v2</b>, <b>Pedro Pathing 3.0</b>, and <b>Ivy 1.1.1</b>.
  *
  * <h3>Starter Sequence</h3>
  * <ol>
@@ -39,8 +41,12 @@ import org.firstinspires.ftc.teamcode.hardware.RobotConstants;
  *       path and starting robot pose on the BIOBUZZ field before pressing PLAY.</li>
  * </ol>
  */
-@Autonomous(name = "Red Auto (BIOBUZZ)", group = "Competition")
+@NextAutonomous(name = "Red Auto (BIOBUZZ)", group = "Competition", preselectTeleop = "Main TeleOp")
 public class RedAuto extends BaseAutoOpMode {
+
+    public RedAuto(Robot robot) {
+        super(robot);
+    }
 
     // CUSTOMIZE: Tune Autonomous shot, spin-up, vision-aim, and intake dwell timings on the robot.
     private static final double SHOT_FEED_SECONDS = 0.70;

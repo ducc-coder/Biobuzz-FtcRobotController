@@ -1,6 +1,6 @@
 # BioBuzz Robot Codebase Map & Developer Guide
 
-This project uses **FTC SDK 12.0.0**, **Pedro Pathing 3.0.0** (Pinpoint + Foresight path following), **Ivy 1.1.1** (command-based scheduling), **FTControl Panels 1.0.20** (live web dashboard, Configurables, Graph, BIOBUZZ Field, and Limelight Proxy), and **Hive Vision v2.0.0 / Hive Tags** on a **Limelight 3A**.
+This project uses **FTC SDK 12.0.0**, **NextFTC v2 (`0.4.0`)** (`NextRobot`, `Mechanism`, `NextOpMode`, `BulkReadHook`, `CommandGamepad`, WPILOG & AdvantageScope NT4), **Pedro Pathing 3.0** (Pinpoint + Foresight path following), **Ivy 1.1.1** (command-based scheduling), **FTControl Panels 1.0.20** (live web dashboard, Configurables, Graph, BIOBUZZ Field, and Limelight Proxy), and **Hive Vision v2.0.0 / Hive Tags** on a **Limelight 3A**.
 
 ---
 
@@ -12,8 +12,8 @@ All team code lives under `TeamCode/src/main/java/org/firstinspires/ftc/teamcode
 org.firstinspires.ftc.teamcode/
 ├── hardware/
 │   ├── RobotConstants.java            # @Configurable live-tunable ports, directions, PIDF, turret & vision geometry
-│   ├── Subsystem.java                 # Shared 4-phase lifecycle interface (init, periodic, addTelemetry, stop)
-│   └── Robot.java                     # Top-level container owning all 6 subsystems + PanelsDashboard
+│   ├── Subsystem.java                 # Shared lifecycle interface extending NextFTC Mechanism (instant/infinite/periodic)
+│   └── Robot.java                     # NextFTC NextRobot container owning all 6 mechanisms, PanelsDashboard & NT4/WPILOG
 │
 ├── subsystems/
 │   ├── DriveSubsystem.java            # Mecanum drivetrain + Pinpoint localization via Pedro 3.0 Follower
@@ -33,17 +33,23 @@ org.firstinspires.ftc.teamcode/
 │   └── ScoringCommands.java           # Static Ivy 1.1.1 CommandBuilder factories (spinUp, intake, feed, aim, shootWhenReady)
 │
 ├── autos/
-│   ├── BaseAutoOpMode.java            # Abstract OpMode handling Scheduler, alliance, Panels preview & pose carry-over
-│   ├── RedAuto.java                   # @Autonomous "Red Auto (BIOBUZZ)" starter Pedro + Ivy competition routine
-│   ├── BlueAuto.java                  # @Autonomous "Blue Auto (BIOBUZZ)" mirrored via PoseFactory.mapX / mapHeading
+│   ├── BaseAutoOpMode.java            # Abstract NextOpMode + BulkReadHook base handling init, preview, Hive tracking & carry-over
+│   ├── RedAuto.java                   # @NextAutonomous "Red Auto (BIOBUZZ)" (preselects Main TeleOp)
+│   ├── BlueAuto.java                  # @NextAutonomous "Blue Auto (BIOBUZZ)" mirrored via PoseFactory.mapX / mapHeading
 │   └── autoTest.java                  # Minimal Pedro path-following sandbox test OpMode
 │
 ├── teleop/
-│   ├── MainTeleOp.java                # @TeleOp "Main TeleOp" competition driver controls (DS + Panels virtual gamepads)
-│   ├── MechanismTestOpMode.java       # @TeleOp "Mechanism Hardware Test" 7-mode isolated hardware bring-up & calibration
+│   ├── MainTeleOp.java                # @NextTeleop "Main TeleOp" (NextOpMode + BulkReadHook + CommandGamepad triggers)
+│   ├── MechanismTestOpMode.java       # @NextTeleop "Mechanism Hardware Test" 7-mode isolated hardware bring-up & calibration
+│   ├── AutoPidTunerOpMode.java        # @NextTeleop "Auto PIDF Tuner" automated Flywheel PIDF & Turret PD+kS tuner
 │   ├── manualOpMode.java              # Minimal drivetrain-only manual TeleOp
 │   ├── PanelsLocalizationTest.java    # Pinpoint localization & Panels Field verification OpMode
 │   └── PanelsCameraStreamOpMode.java  # Optional USB webcam stream to FTControl Panels
+│
+├── tuning/
+│   ├── AutoPidTunerSettings.java      # @Configurable Panels safety caps, step/relay settings for AutoPidTunerOpMode
+│   ├── FlywheelAutoTuner.java         # Automated sanity check, V_max/kF ID, kF trim & kP step optimizer
+│   └── TurretAutoTuner.java           # Automated polarity/kS ramp, bounded relay oscillation & verification step tuner
 │
 ├── panels/
 │   ├── PanelsDashboard.java           # Unified JoinedTelemetry, LoopTimer, RGBIndicator lights, Field & virtual gamepads
@@ -58,11 +64,11 @@ org.firstinspires.ftc.teamcode/
     └── procedures/                    # Built-in Pedro 3.0 Mecanum, Pinpoint & Foresight tuning procedures
 ```
 
-### How `Robot.update()` Runs Every Loop
-Every OpMode calls `robot.update()` once per `loop()` (and `init_loop()`):
-1. Runs `periodic()` in deterministic order: `drive` → `vision` → `intake` → `transfer` → `flywheel` → `turret`.
-2. Calls `addTelemetry(joinedTelemetry)` on all 6 subsystems.
-3. Calls `dashboard.update(drive.getFollower(), forceField)` to flush Driver Station + Panels Telemetry, indicator lights, graphs, loop timer, and BIOBUZZ Field drawing in one packet.
+### How NextFTC v2 (`NextOpMode` + `Robot`) Runs Every Loop
+All competition and test OpModes extend `NextOpMode` with `BulkReadHook.INSTANCE` (enabling `LynxModule.BulkCachingMode.MANUAL` for one USB round-trip per hub per loop):
+1. **During `INIT` (`disabledPeriodic()`)**: calls `robot.update()` to keep Pinpoint localization, Limelight, and the Panels BIOBUZZ Field preview live.
+2. **During Active Play (`periodic()`)**: NextFTC automatically runs `opMode.periodic()`, clears hub bulk caches (`BulkReadHook`), runs `Robot.periodic()` (flushing Panels Dashboard + logging NextFTC WPILOG/NT4 telemetry), ticks `periodic()` on all 6 mechanisms in deterministic order (`drive` → `vision` → `intake` → `transfer` → `flywheel` → `turret`), polls `CommandGamepad` triggers, and executes Ivy's `Scheduler.execute()`.
+3. **On `STOP` (`end()`)**: calls `robot.stop()` (saving ending pose for Auto → TeleOp carry-over) while NextFTC automatically resets triggers and `Scheduler`.
 
 ---
 
@@ -115,16 +121,16 @@ Supports both physical Driver Station gamepads **and** FTControl Panels virtual 
 ## 3. Adding a New Subsystem or Ivy Command in 3 Steps
 
 ### Adding a New Subsystem
-1. **Create the class** in `subsystems/` implementing `hardware.Subsystem` (`init`, `periodic`, `addTelemetry`, `stop`, `isHardwarePresent`).
+1. **Create the class** in `subsystems/` implementing `hardware.Subsystem` (which extends NextFTC's `Mechanism`, providing `instant(...)`, `infinite(...)`, `periodic`, `addTelemetry`, `stop`, and `isHardwarePresent`).
    - Put all hardware names and tunable numbers as `public static` fields in `RobotConstants.java` so they appear in Panels Configurables automatically.
    - Wrap every `hardwareMap.get(...)` call in `try/catch` so missing hardware degrades gracefully instead of crashing.
 2. **Register it in `Robot.java`**:
-   - Add a `public final MySubsystem mySub = new MySubsystem();` field.
-   - Call `mySub.init(hardwareMap)` in `initMechanismsAndVision(...)`, `mySub.periodic()` and `mySub.addTelemetry(joinedTelemetry)` in `update(boolean)`, and `mySub.stop()` in `stopAllMechanisms()`.
+   - Add a `public final MySubsystem mySub = new MySubsystem();` field and include `mySub` in `Robot`'s `mechanisms` set (`getMechanisms()`) so NextFTC's `RobotHook` ticks `mySub.periodic()` automatically.
+   - Call `mySub.init(hardwareMap)` in `initMechanismsAndVision(...)`, `mySub.addTelemetry(joinedTelemetry)` in `publishDashboardAndNextTelemetry(boolean)`, and `mySub.stop()` in `stopAllMechanisms()`.
 3. **Add a test mode** in `teleop/MechanismTestOpMode.java` so students can verify wiring and directions in isolation before binding it in `MainTeleOp.java`.
 
 ### Adding a New Ivy Command
-1. **Add a static factory method** to `commands/ScoringCommands.java` returning `CommandBuilder` (which implements `com.pedropathing.ivy.Command`).
+1. **Add a static factory method** to `commands/ScoringCommands.java` returning `CommandBuilder` (which implements `com.pedropathing.ivy.Command`), or call `mechanism.instant(...)` / `mechanism.infinite(...)` directly on any subsystem.
 2. **Declare subsystem requirements** with `.requiring(robot.mySub)` so Ivy's `Scheduler` prevents two commands from fighting over the same mechanism:
    ```java
    public static CommandBuilder runMyAction(Robot robot, double seconds) {
@@ -150,13 +156,13 @@ Supports both physical Driver Station gamepads **and** FTControl Panels virtual 
    - Open **[visualizer.pedropathing.com](https://visualizer.pedropathing.com)** configured for the `144" × 144"` FTC field (`(0, 0)` bottom-left, `+X` right, `+Y` up, heading in degrees CCW from `+X`).
    - Lay out your starting pose, scoring pose(s), intake pickups, and park pose.
 2. **Subclass `BaseAutoOpMode`:**
-   - Create a new `@Autonomous` class in `autos/` extending `BaseAutoOpMode` (use `RedAuto.java` or `BlueAuto.java` as a template).
+   - Create a new `@NextAutonomous(name = "...", group = "Competition", preselectTeleop = "Main TeleOp")` class in `autos/` extending `BaseAutoOpMode` with a `public MyAuto(Robot robot) { super(robot); }` constructor (use `RedAuto.java` or `BlueAuto.java` as a template).
    - Implement the 4 hooks:
-     - `isRedAlliance()` — sets `RobotConstants.IS_RED_ALLIANCE` automatically on `init()`.
+     - `isRedAlliance()` — sets `RobotConstants.IS_RED_ALLIANCE` automatically during `INIT`.
      - `getStartPose()` — initializes Pinpoint localization at your starting pose.
-     - `getPreviewPath()` — returns a combined `Paths.path(...)` drawn live on the Panels BIOBUZZ field during `init_loop()` so drivers can check robot alignment before pressing PLAY.
-     - `buildAutoCommand()` — composes `followPath(myPath)` (null-safe wrapper around `PedroCommands.follow(...)`) with `ScoringCommands` (`spinUpFlywheel`, `aimTurretAtVisionTarget`, `aimTurretAngle`, `shootWhenReady`, `startIntake`, `intakeForSeconds`, `stopAll`).
-   - *(Note: `BaseAutoOpMode.loop()` automatically calls `robot.aimTurretAtAllianceHive()` after `start()` whenever Limelight `VISION_AIM` is not actively overriding it; override `autoTrackHiveAfterStart()` to return `false` if a routine shouldn't auto-track.)*
+     - `getPreviewPath()` — returns a combined `Paths.path(...)` drawn live on the Panels BIOBUZZ field during `disabledPeriodic()` so drivers can check robot alignment before pressing PLAY.
+     - `buildAutoCommand()` — composes `followPath(myPath)` (null-safe wrapper around `PedroCommands.follow(...).requiring(robot.drive)`) with `ScoringCommands` (`spinUpFlywheel`, `aimTurretAtVisionTarget`, `aimTurretAngle`, `shootWhenReady`, `startIntake`, `intakeForSeconds`, `stopAll`).
+   - *(Note: `BaseAutoOpMode.periodic()` automatically calls `robot.aimTurretAtAllianceHive()` after `start()` whenever Limelight `VISION_AIM` is not actively overriding it; override `autoTrackHiveAfterStart()` to return `false` if a routine shouldn't auto-track.)*
 3. **Mirror Red → Blue Easily:**
    - As shown in `BlueAuto.java`, you can mirror Red coordinates across `x = 72"` automatically with Pedro 3's `PoseFactory`:
      ```java
@@ -166,4 +172,4 @@ Supports both physical Driver Station gamepads **and** FTControl Panels virtual 
      ```
 4. **Verify Before Driving:**
    - Press **INIT** on the Driver Station and inspect the FTControl Panels Field widget to confirm the robot footprint and preview path sit cleanly inside the BIOBUZZ field before pressing **PLAY**.
-   - When Auto finishes, `BaseAutoOpMode.stop()` saves the final Pinpoint pose to `PanelsPoseStore`, so **`Main TeleOp`** automatically inherits your exact field-centric heading and position!
+   - When Auto finishes, `BaseAutoOpMode.end()` saves the final Pinpoint pose to `PanelsPoseStore`, and `@NextAutonomous(preselectTeleop = "Main TeleOp")` automatically preselects **`Main TeleOp`** so it inherits your exact field-centric heading and position!

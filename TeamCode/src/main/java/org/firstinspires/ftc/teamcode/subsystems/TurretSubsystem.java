@@ -237,6 +237,25 @@ public class TurretSubsystem implements Subsystem {
     }
 
     /**
+     * Switches to {@link ControlMode#MANUAL} and drives both Axon Max turret CRServos directly
+     * without applying {@link RobotConstants#TURRET_MANUAL_SCALE}, clamped to
+     * {@code [-TURRET_MAX_POWER, +TURRET_MAX_POWER]}. Used by system identification and auto-tuning.
+     *
+     * @param rawPower direct CRServo power command in {@code [-1.0, 1.0]} ({@code +power} = {@code +CCW})
+     */
+    public void setRawPower(double rawPower) {
+        controlMode = ControlMode.MANUAL;
+        hasPrevError = false;
+        double sanitized = Double.isFinite(rawPower) ? rawPower : 0.0;
+        double maxPower = getClampedMaxPower();
+        manualCommandPower = clamp(sanitized, -maxPower, maxPower);
+        if (Math.abs(manualCommandPower) <= POWER_EPSILON) {
+            manualCommandPower = 0.0;
+        }
+        applyServoPower(manualCommandPower);
+    }
+
+    /**
      * Switches to {@link ControlMode#TARGET_ANGLE} (when analog feedback is present and
      * {@link RobotConstants#TURRET_USE_ANALOG_FEEDBACK} is enabled) and tracks the requested
      * robot-relative turret angle via shortest-arc PD+kS control across {@code +/-pi}.
@@ -431,6 +450,13 @@ public class TurretSubsystem implements Subsystem {
      */
     public double getCurrentPower() {
         return currentPower;
+    }
+
+    /**
+     * @return estimated filtered turret angular velocity in radians per second
+     */
+    public double getVelocityRadPerSec() {
+        return turretVelocityRadPerSec;
     }
 
     /**

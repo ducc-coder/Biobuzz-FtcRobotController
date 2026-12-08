@@ -75,7 +75,10 @@ public class FlywheelSubsystem implements Subsystem {
 
     private boolean appliedLeftReversed = false;
     private boolean appliedRightReversed = true;
-    private boolean appliedUseVelocityPid = true;
+    private DcMotor.RunMode appliedRunMode = null;
+
+    private boolean directOpenLoopOverride = false;
+    private double directOpenLoopPower = 0.0;
 
     private double appliedKp = Double.NaN;
     private double appliedKi = Double.NaN;
@@ -97,7 +100,8 @@ public class FlywheelSubsystem implements Subsystem {
         targetVelocity = 0.0;
         cachedLeftVelocity = 0.0;
         cachedRightVelocity = 0.0;
-
+        directOpenLoopOverride = false;
+        directOpenLoopPower = 0.0;
         appliedKp = Double.NaN;
         appliedKi = Double.NaN;
         appliedKd = Double.NaN;
@@ -109,16 +113,17 @@ public class FlywheelSubsystem implements Subsystem {
         if (hardwareMap == null) {
             leftError = "HardwareMap is null";
             rightError = "HardwareMap is null";
+            appliedRunMode = null;
             return;
         }
 
         appliedLeftReversed = RobotConstants.FLYWHEEL_LEFT_REVERSED;
         appliedRightReversed = RobotConstants.FLYWHEEL_RIGHT_REVERSED;
-        appliedUseVelocityPid = RobotConstants.FLYWHEEL_USE_VELOCITY_PID;
 
-        DcMotor.RunMode initialMode = appliedUseVelocityPid
+        DcMotor.RunMode initialMode = RobotConstants.FLYWHEEL_USE_VELOCITY_PID
                 ? DcMotor.RunMode.RUN_USING_ENCODER
                 : DcMotor.RunMode.RUN_WITHOUT_ENCODER;
+        appliedRunMode = initialMode;
 
         // CUSTOMIZE: Match FLYWHEEL_LEFT_MOTOR_NAME and FLYWHEEL_LEFT_REVERSED to your left shooter motor + encoder.
         try {
@@ -149,7 +154,7 @@ public class FlywheelSubsystem implements Subsystem {
             rightError = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
         }
 
-        if (appliedUseVelocityPid) {
+        if (initialMode == DcMotor.RunMode.RUN_USING_ENCODER) {
             syncPidfIfChanged();
         }
         lastSentWasZeroStop = true;
@@ -159,6 +164,8 @@ public class FlywheelSubsystem implements Subsystem {
      * Spins up the flywheel to the standard scoring velocity ({@link RobotConstants#FLYWHEEL_TARGET_TICKS_PER_SEC}).
      */
     public void spinUp() {
+        directOpenLoopOverride = false;
+        directOpenLoopPower = 0.0;
         preset = Preset.NORMAL;
         updateTargetInternal(RobotConstants.FLYWHEEL_TARGET_TICKS_PER_SEC);
     }
@@ -167,6 +174,8 @@ public class FlywheelSubsystem implements Subsystem {
      * Spins up the flywheel to the long-range scoring velocity ({@link RobotConstants#FLYWHEEL_FAR_TICKS_PER_SEC}).
      */
     public void spinUpFar() {
+        directOpenLoopOverride = false;
+        directOpenLoopPower = 0.0;
         preset = Preset.FAR;
         updateTargetInternal(RobotConstants.FLYWHEEL_FAR_TICKS_PER_SEC);
     }
@@ -176,6 +185,8 @@ public class FlywheelSubsystem implements Subsystem {
      * between shots to minimize spin-up recovery time.
      */
     public void spinIdle() {
+        directOpenLoopOverride = false;
+        directOpenLoopPower = 0.0;
         preset = Preset.IDLE;
         updateTargetInternal(RobotConstants.FLYWHEEL_IDLE_TICKS_PER_SEC);
     }
@@ -191,8 +202,39 @@ public class FlywheelSubsystem implements Subsystem {
             stop();
             return;
         }
+        directOpenLoopOverride = false;
+        directOpenLoopPower = 0.0;
         preset = Preset.CUSTOM;
         updateTargetInternal(ticksPerSec);
+    }
+
+    /**
+     * Commands a direct open-loop duty-cycle power in {@link DcMotor.RunMode#RUN_WITHOUT_ENCODER}
+     * mode, temporarily bypassing velocity PIDF for system identification and auto-tuning.
+     * Passing {@code 0.0} (within floating-point epsilon) safely stops and clears the override.
+     *
+     * @param power desired open-loop power in {@code [-1.0, 1.0]}
+     */
+    public void setDirectOpenLoopPower(double power) {
+        double clamped = clampPower(power);
+        if (Math.abs(clamped) <= EPSILON) {
+            stop();
+            return;
+        }
+        directOpenLoopOverride = true;
+        directOpenLoopPower = clamped;
+        preset = Preset.CUSTOM;
+        targetVelocity = 0.0;
+        openLoopSpinUpStartNs = 0L;
+        syncConfigurationIfChanged();
+        writeMotorOutputs();
+    }
+
+    /**
+     * @return {@code true} when direct open-loop duty-cycle override is active
+     */
+    public boolean isDirectOpenLoopActive() {
+        return directOpenLoopOverride;
     }
 
     /**
@@ -201,6 +243,8 @@ public class FlywheelSubsystem implements Subsystem {
      */
     @Override
     public void stop() {
+        directOpenLoopOverride = false;
+        directOpenLoopPower = 0.0;
         preset = Preset.OFF;
         targetVelocity = 0.0;
         openLoopSpinUpStartNs = 0L;
@@ -354,7 +398,10 @@ public class FlywheelSubsystem implements Subsystem {
         double avgVel = getAverageVelocity();
         double error = targetVelocity - avgVel;
 
-        telemetry.addData("Flywheel Mode", RobotConstants.FLYWHEEL_USE_VELOCITY_PID ? "VELOCITY_PIDF" : "OPEN_LOOP");
+        String modeLabel = directOpenLoopOverride
+                ? "DIRECT_OPEN_LOOP"
+                : (RobotConstants.FLYWHEEL_USE_VELOCITY_PID ? "VELOCITY_PIDF" : "OPEN_LOOP");
+        telemetry.addData("Flywheel Mode", modeLabel);
         telemetry.addData("Flywheel Target (tps)", String.format(Locale.US, "%.2f", targetVelocity));
         telemetry.addData("Flywheel Vel (tps)", String.format(Locale.US, "%.2f", avgVel));
         telemetry.addData("Flywheel Left Vel (tps)", String.format(Locale.US, "%.2f", cachedLeftVelocity));
@@ -375,6 +422,7 @@ public class FlywheelSubsystem implements Subsystem {
         }
 
         this.targetVelocity = sanitized;
+        syncConfigurationIfChanged();
         writeMotorOutputs();
     }
 
@@ -405,33 +453,34 @@ public class FlywheelSubsystem implements Subsystem {
             invalidateCommandCache();
         }
 
-        if (RobotConstants.FLYWHEEL_USE_VELOCITY_PID != appliedUseVelocityPid) {
-            appliedUseVelocityPid = RobotConstants.FLYWHEEL_USE_VELOCITY_PID;
-            DcMotor.RunMode newMode = appliedUseVelocityPid
-                    ? DcMotor.RunMode.RUN_USING_ENCODER
-                    : DcMotor.RunMode.RUN_WITHOUT_ENCODER;
+        DcMotor.RunMode desiredMode = (!directOpenLoopOverride && RobotConstants.FLYWHEEL_USE_VELOCITY_PID)
+                ? DcMotor.RunMode.RUN_USING_ENCODER
+                : DcMotor.RunMode.RUN_WITHOUT_ENCODER;
+
+        if (desiredMode != appliedRunMode) {
+            appliedRunMode = desiredMode;
             if (leftMotor != null) {
                 try {
-                    leftMotor.setMode(newMode);
+                    leftMotor.setMode(desiredMode);
                 } catch (Exception ignored) {
                 }
             }
             if (rightMotor != null) {
                 try {
-                    rightMotor.setMode(newMode);
+                    rightMotor.setMode(desiredMode);
                 } catch (Exception ignored) {
                 }
             }
-            if (appliedUseVelocityPid) {
+            if (desiredMode == DcMotor.RunMode.RUN_USING_ENCODER) {
                 // Force PIDF write when switching into closed-loop mode.
                 appliedKp = Double.NaN;
-            } else if (targetVelocity > 0.0 && openLoopSpinUpStartNs == 0L) {
+            } else if (!directOpenLoopOverride && targetVelocity > 0.0 && openLoopSpinUpStartNs == 0L) {
                 openLoopSpinUpStartNs = System.nanoTime();
             }
             invalidateCommandCache();
         }
 
-        if (appliedUseVelocityPid) {
+        if (desiredMode == DcMotor.RunMode.RUN_USING_ENCODER) {
             syncPidfIfChanged();
         }
     }
@@ -477,6 +526,16 @@ public class FlywheelSubsystem implements Subsystem {
             return;
         }
 
+        if (directOpenLoopOverride) {
+            if (lastSentWasZeroStop || Double.isNaN(lastSentCommand)
+                    || Math.abs(directOpenLoopPower - lastSentCommand) > EPSILON) {
+                setPowerBothSafely(directOpenLoopPower);
+                lastSentCommand = directOpenLoopPower;
+                lastSentWasZeroStop = false;
+            }
+            return;
+        }
+
         // When stopped (targetVelocity <= 0), always command setPower(0.0) so REV Hub engages FLOAT coasting
         // rather than actively braking down to 0 ticks/sec via closed-loop PID.
         if (targetVelocity <= 0.0) {
@@ -488,7 +547,7 @@ public class FlywheelSubsystem implements Subsystem {
             return;
         }
 
-        if (appliedUseVelocityPid) {
+        if (appliedRunMode == DcMotor.RunMode.RUN_USING_ENCODER) {
             if (lastSentWasZeroStop || Double.isNaN(lastSentCommand)
                     || Math.abs(targetVelocity - lastSentCommand) > EPSILON) {
                 setVelocityBothSafely(targetVelocity);

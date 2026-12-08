@@ -8,14 +8,16 @@ import com.pedropathing.ivy.Command;
 import com.pedropathing.ivy.groups.Groups;
 import com.pedropathing.math.Pose;
 import com.pedropathing.paths.Path;
-import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
+
+import dev.nextftc.robot.opmode.NextAutonomous;
 
 import org.firstinspires.ftc.teamcode.commands.ScoringCommands;
+import org.firstinspires.ftc.teamcode.hardware.Robot;
 import org.firstinspires.ftc.teamcode.hardware.RobotConstants;
 
 /**
  * Competition starter Autonomous OpMode for the <b>Blue Alliance</b> on the 144" x 144" BIOBUZZ
- * field using Pedro Pathing 3.0 and Ivy 1.1.1.
+ * field using <b>NextFTC v2</b>, <b>Pedro Pathing 3.0</b>, and <b>Ivy 1.1.1</b>.
  *
  * <p>All poses are mirrored cleanly from {@link RedAuto} across the field centerline
  * ({@code x = 72.0"}) using Pedro Pathing 3's {@link PoseFactory} ({@code x -> 144.0 - x} and
@@ -43,8 +45,12 @@ import org.firstinspires.ftc.teamcode.hardware.RobotConstants;
  *       with {@code PoseFactory.degrees()} and paste your exact Blue coordinates directly.</li>
  * </ol>
  */
-@Autonomous(name = "Blue Auto (BIOBUZZ)", group = "Competition")
+@NextAutonomous(name = "Blue Auto (BIOBUZZ)", group = "Competition", preselectTeleop = "Main TeleOp")
 public class BlueAuto extends BaseAutoOpMode {
+
+    public BlueAuto(Robot robot) {
+        super(robot);
+    }
 
     private static final double FIELD_SIZE_IN = 144.0;
 

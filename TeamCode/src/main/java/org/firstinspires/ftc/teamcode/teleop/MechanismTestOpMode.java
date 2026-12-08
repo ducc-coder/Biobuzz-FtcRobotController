@@ -1,8 +1,12 @@
 package org.firstinspires.ftc.teamcode.teleop;
 
-import com.qualcomm.robotcore.eventloop.opmode.OpMode;
-import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.pedropathing.ivy.commands.Commands;
 import com.qualcomm.robotcore.hardware.Gamepad;
+
+import dev.nextftc.robot.opmode.BulkReadHook;
+import dev.nextftc.robot.opmode.NextOpMode;
+import dev.nextftc.robot.opmode.NextTeleop;
+import dev.nextftc.robot.triggers.CommandGamepad;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.hardware.Robot;
@@ -15,13 +19,9 @@ import org.firstinspires.ftc.teamcode.vision.hivetags.HiveTagRules;
 import java.util.Locale;
 
 /**
- * Hardware bring-up and calibration utility OpMode for testing <b>one mechanism at a time</b>
- * during build season.
- *
- * <p>Allows students to safely verify Robot Configuration hardware names, motor/servo spin
- * directions, Axon continuous-rotation programming, flywheel PIDF tracking in FTControl Panels
- * Graph, {@link RobotConstants#TURRET_ZERO_VOLTAGE} analog calibration, and Limelight 3A Hive
- * Vision pipelines without risking unintended actuation of other mechanisms.
+ * Hardware bring-up and calibration utility OpMode powered by <b>NextFTC v2</b>
+ * ({@link NextOpMode}, {@link BulkReadHook}, {@link CommandGamepad}) for testing <b>one mechanism
+ * at a time</b> during build season.
  *
  * <h3>Controls (Gamepad 1 / Panels Virtual Gamepad 1)</h3>
  * <ul>
@@ -32,7 +32,7 @@ import java.util.Locale;
  *   <li><b>Mode 3 — {@link TestMode#TRANSFER_SERVO_ONLY}</b>: Left Stick Y drives Axon Mini CRServo only (motor 0)</li>
  *   <li><b>Mode 4 — {@link TestMode#TRANSFER_COMBINED}</b>: Left Stick Y drives transfer motor + Axon Mini together</li>
  *   <li><b>Mode 5 — {@link TestMode#FLYWHEEL_OPEN_LOOP_AND_PID}</b>: Left Stick Y (up) commands custom velocity target,
- *       or press <b>A</b> to toggle {@link RobotConstants#FLYWHEEL_TARGET_TICKS_PER_SEC} (plot Left/Right Vel in Panels Graph)</li>
+ *       or press <b>A</b> to toggle {@link RobotConstants#FLYWHEEL_TARGET_TICKS_PER_SEC}</li>
  *   <li><b>Mode 6 — {@link TestMode#TURRET_MANUAL_AND_ANALOG_CAL}</b>: Right Stick X spins both Axon Max CRServos,
  *       <b>A</b> calls {@code turret.zeroHere()}, <b>X</b> tests shortest-arc target {@code 0 rad},
  *       <b>Y</b> tests shortest-arc target {@code pi rad}</li>
@@ -40,8 +40,8 @@ import java.util.Locale;
  *       and Pipeline 1 (AprilTag Hive Tags)</li>
  * </ul>
  */
-@TeleOp(name = "Mechanism Hardware Test", group = "Test")
-public class MechanismTestOpMode extends OpMode {
+@NextTeleop(name = "Mechanism Hardware Test", group = "Test")
+public class MechanismTestOpMode extends NextOpMode {
 
     /** Isolated single-mechanism hardware test modes cycled with D-Pad Left / Right. */
     public enum TestMode {
@@ -62,30 +62,21 @@ public class MechanismTestOpMode extends OpMode {
 
     private static final double STICK_DEADBAND = 0.08;
 
-    private final Robot robot = new Robot();
+    private final Robot robot;
     private final TestMode[] modes = TestMode.values();
+    private final Gamepad combinedGamepad1 = new Gamepad();
 
     private int modeIndex = 0;
     private boolean flywheelPresetActive = false;
 
-    // Rising-edge button tracking
-    private boolean prevDpadLeft = false;
-    private boolean prevDpadRight = false;
-    private boolean prevA = false;
-    private boolean prevB = false;
-    private boolean prevX = false;
-    private boolean prevY = false;
-
-    @Override
-    public void init() {
+    public MechanismTestOpMode(Robot robot) {
+        super(robot, BulkReadHook.INSTANCE);
+        this.robot = robot;
         robot.initTeleOp(hardwareMap, telemetry);
-        modeIndex = 0;
-        flywheelPresetActive = false;
-        resetEdgeStates();
     }
 
     @Override
-    public void init_loop() {
+    public void disabledPeriodic() {
         Telemetry joined = robot.getDashboard().getTelemetry();
         joined.addData("Test Mode", formatModeHeader(modes[modeIndex]));
         joined.addData("Test Hint", modes[modeIndex].hint);
@@ -94,34 +85,61 @@ public class MechanismTestOpMode extends OpMode {
 
     @Override
     public void start() {
-        Gamepad g1 = robot.getDashboard().gamepad1(gamepad1);
-        syncEdgeStates(g1);
+        syncCombinedGamepad();
+        CommandGamepad gp1 = new CommandGamepad(combinedGamepad1);
+
+        gp1.dpadRight().onTrue(Commands.instant(() -> switchMode((modeIndex + 1) % modes.length)));
+        gp1.dpadLeft().onTrue(Commands.instant(() -> switchMode((modeIndex - 1 + modes.length) % modes.length)));
+        gp1.b().onTrue(Commands.instant(() -> {
+            robot.stopAllMechanisms();
+            flywheelPresetActive = false;
+        }));
+
+        gp1.a().onTrue(Commands.instant(() -> {
+            TestMode active = modes[modeIndex];
+            if (active == TestMode.FLYWHEEL_OPEN_LOOP_AND_PID) {
+                flywheelPresetActive = !flywheelPresetActive;
+                if (flywheelPresetActive) {
+                    robot.flywheel.spinUp();
+                } else {
+                    robot.flywheel.stop();
+                }
+            } else if (active == TestMode.TURRET_MANUAL_AND_ANALOG_CAL) {
+                robot.turret.stop();
+                robot.turret.zeroHere();
+            } else if (active == TestMode.LIMELIGHT_HIVE_VISION) {
+                LimelightHiveVisionSubsystem.PipelineMode next =
+                        (robot.vision.getPipelineMode() == LimelightHiveVisionSubsystem.PipelineMode.NEURAL_DETECTOR)
+                                ? LimelightHiveVisionSubsystem.PipelineMode.APRILTAG_HIVE_TAGS
+                                : LimelightHiveVisionSubsystem.PipelineMode.NEURAL_DETECTOR;
+                robot.vision.setPipelineMode(next);
+            }
+        }));
+
+        gp1.x().onTrue(Commands.instant(() -> {
+            if (modes[modeIndex] == TestMode.TURRET_MANUAL_AND_ANALOG_CAL) {
+                robot.turret.setTargetAngleRad(0.0);
+            }
+        }));
+
+        gp1.y().onTrue(Commands.instant(() -> {
+            if (modes[modeIndex] == TestMode.TURRET_MANUAL_AND_ANALOG_CAL) {
+                robot.turret.setTargetAngleRad(Math.PI);
+            }
+        }));
     }
 
     @Override
-    public void loop() {
-        Gamepad g1 = robot.getDashboard().gamepad1(gamepad1);
-
-        // Cycle test modes safely with D-Pad Left / Right.
-        if (g1.dpad_right && !prevDpadRight) {
-            switchMode((modeIndex + 1) % modes.length);
-        } else if (g1.dpad_left && !prevDpadLeft) {
-            switchMode((modeIndex - 1 + modes.length) % modes.length);
-        }
-
-        // Global safety stop in any mode.
-        if (g1.b && !prevB) {
-            robot.stopAllMechanisms();
-            flywheelPresetActive = false;
-        }
+    public void periodic() {
+        syncCombinedGamepad();
 
         TestMode activeMode = modes[modeIndex];
         Telemetry joined = robot.getDashboard().getTelemetry();
         joined.addData("Test Mode (D-Pad L/R)", formatModeHeader(activeMode));
         joined.addData("Controls", activeMode.hint);
 
-        double leftY = applyDeadband(-g1.left_stick_y, STICK_DEADBAND);
-        double rightX = applyDeadband(-g1.right_stick_x, STICK_DEADBAND);
+        double leftY = applyDeadband(-combinedGamepad1.left_stick_y, STICK_DEADBAND);
+        double rightX = applyDeadband(-combinedGamepad1.right_stick_x, STICK_DEADBAND);
 
         switch (activeMode) {
             case INTAKE_MOTOR:
@@ -145,25 +163,26 @@ public class MechanismTestOpMode extends OpMode {
                 break;
 
             case FLYWHEEL_OPEN_LOOP_AND_PID:
-                handleFlywheelTest(g1, leftY, joined);
+                handleFlywheelTest(leftY, joined);
                 break;
 
             case TURRET_MANUAL_AND_ANALOG_CAL:
-                handleTurretTest(g1, rightX, joined);
+                handleTurretTest(rightX, joined);
                 break;
 
             case LIMELIGHT_HIVE_VISION:
-                handleVisionTest(g1, joined);
+                handleVisionTest(joined);
                 break;
         }
-
-        syncEdgeStates(g1);
-        robot.update();
     }
 
     @Override
-    public void stop() {
+    public void end() {
         robot.stop();
+    }
+
+    private void syncCombinedGamepad() {
+        combinedGamepad1.copy(robot.getDashboard().gamepad1(gamepad1));
     }
 
     private void switchMode(int nextIndex) {
@@ -172,16 +191,7 @@ public class MechanismTestOpMode extends OpMode {
         modeIndex = nextIndex;
     }
 
-    private void handleFlywheelTest(Gamepad g1, double leftY, Telemetry joined) {
-        if (g1.a && !prevA) {
-            flywheelPresetActive = !flywheelPresetActive;
-            if (flywheelPresetActive) {
-                robot.flywheel.spinUp();
-            } else {
-                robot.flywheel.stop();
-            }
-        }
-
+    private void handleFlywheelTest(double leftY, Telemetry joined) {
         if (Math.abs(leftY) > 0.0) {
             flywheelPresetActive = false;
             if (leftY > 0.0) {
@@ -207,16 +217,9 @@ public class MechanismTestOpMode extends OpMode {
         ));
     }
 
-    private void handleTurretTest(Gamepad g1, double rightX, Telemetry joined) {
-        if (g1.a && !prevA) {
-            robot.turret.stop();
-            robot.turret.zeroHere();
-        } else if (Math.abs(rightX) > 0.0) {
+    private void handleTurretTest(double rightX, Telemetry joined) {
+        if (Math.abs(rightX) > 0.0) {
             robot.turret.setManualPower(rightX);
-        } else if (g1.x && !prevX) {
-            robot.turret.setTargetAngleRad(0.0);
-        } else if (g1.y && !prevY) {
-            robot.turret.setTargetAngleRad(Math.PI);
         } else if (robot.turret.getControlMode() == TurretSubsystem.ControlMode.MANUAL) {
             robot.turret.setManualPower(0.0);
         }
@@ -231,15 +234,7 @@ public class MechanismTestOpMode extends OpMode {
         joined.addData("Test Turret Unwrapped (rad)", String.format(Locale.US, "%.3f rad", robot.turret.getUnwrappedAngleRad()));
     }
 
-    private void handleVisionTest(Gamepad g1, Telemetry joined) {
-        if (g1.a && !prevA) {
-            LimelightHiveVisionSubsystem.PipelineMode next =
-                    (robot.vision.getPipelineMode() == LimelightHiveVisionSubsystem.PipelineMode.NEURAL_DETECTOR)
-                            ? LimelightHiveVisionSubsystem.PipelineMode.APRILTAG_HIVE_TAGS
-                            : LimelightHiveVisionSubsystem.PipelineMode.NEURAL_DETECTOR;
-            robot.vision.setPipelineMode(next);
-        }
-
+    private void handleVisionTest(Telemetry joined) {
         joined.addData("Vision Active Pipeline", robot.vision.getPipelineMode().name());
 
         HiveDetection bestPiece = robot.vision.getBestGamePiece();
@@ -281,23 +276,5 @@ public class MechanismTestOpMode extends OpMode {
             return 0.0;
         }
         return value;
-    }
-
-    private void resetEdgeStates() {
-        prevDpadLeft = false;
-        prevDpadRight = false;
-        prevA = false;
-        prevB = false;
-        prevX = false;
-        prevY = false;
-    }
-
-    private void syncEdgeStates(Gamepad g1) {
-        prevDpadLeft = g1.dpad_left;
-        prevDpadRight = g1.dpad_right;
-        prevA = g1.a;
-        prevB = g1.b;
-        prevX = g1.x;
-        prevY = g1.y;
     }
 }
