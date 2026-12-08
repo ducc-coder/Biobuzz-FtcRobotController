@@ -1,9 +1,14 @@
 package org.firstinspires.ftc.teamcode.teleop;
 
 import com.pedropathing.drivetrain.DrivePowers;
-import com.qualcomm.robotcore.eventloop.opmode.OpMode;
-import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.pedropathing.ivy.commands.Commands;
 import com.qualcomm.robotcore.hardware.Gamepad;
+
+import dev.nextftc.robot.opmode.BulkReadHook;
+import dev.nextftc.robot.opmode.NextOpMode;
+import dev.nextftc.robot.opmode.NextTeleop;
+import dev.nextftc.robot.triggers.CommandGamepad;
+import dev.nextftc.robot.triggers.Trigger;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.teamcode.hardware.Robot;
@@ -13,13 +18,14 @@ import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 import org.firstinspires.ftc.teamcode.vision.LimelightHiveVisionSubsystem;
 
 /**
- * Primary competition TeleOp OpMode for the BioBuzz FTC robot.
+ * Primary competition TeleOp OpMode for the BioBuzz FTC robot powered by <b>NextFTC v2</b>
+ * ({@link NextOpMode}, {@link BulkReadHook}, {@link CommandGamepad} triggers) and
+ * <b>FTControl Panels 1.0.20</b>.
  *
- * <p>Combines physical Driver Station gamepads with FTControl Panels virtual gamepads via
- * {@link org.firstinspires.ftc.teamcode.panels.PanelsDashboard#gamepad1(Gamepad)} and
- * {@link org.firstinspires.ftc.teamcode.panels.PanelsDashboard#gamepad2(Gamepad)}, and runs
- * {@link Robot#update()} each loop to keep Pinpoint localization, Limelight Hive Vision,
- * mechanisms, Panels Field, Graph, Lights, and Telemetry synchronized.
+ * <p>Merges physical Driver Station gamepads with FTControl Panels virtual gamepads into backing
+ * {@link Gamepad} buffers wrapped by NextFTC {@link CommandGamepad}s, so both physical and browser
+ * gamepads trigger declarative NextFTC/Ivy button commands cleanly while NextFTC's {@code RobotHook}
+ * and {@code BulkReadHook} handle bulk reads, mechanism {@code periodic()} ticks, and telemetry.
  *
  * <h3>INIT Controls</h3>
  * <ul>
@@ -49,6 +55,7 @@ import org.firstinspires.ftc.teamcode.vision.LimelightHiveVisionSubsystem;
  * |                        | Left Bumper (hold)           | Reverse Transfer (clear jam)                          |
  * |                        | Right Stick X (|x| &gt; 0.08)   | Manual Turret Rotation (infinite 360 deg)             |
  * |                        | Left Trigger (&gt; 0.3, hold)   | Limelight Hive Tags Auto-Aim                          |
+ * |                        | Back (press)                 | Toggle Odometry Hive Tracking ON &lt;-&gt; OFF              |
  * |                        | D-Pad Up (press)             | Snap Turret to 0 rad (Forward)                        |
  * |                        | D-Pad Left (press)           | Snap Turret to +pi/2 rad (Left)                       |
  * |                        | D-Pad Right (press)          | Snap Turret to -pi/2 rad (Right)                      |
@@ -58,78 +65,129 @@ import org.firstinspires.ftc.teamcode.vision.LimelightHiveVisionSubsystem;
  * +------------------------+------------------------------+-------------------------------------------------------+
  * </pre>
  */
-@TeleOp(name = "Main TeleOp", group = "Competition")
-public class MainTeleOp extends OpMode {
+@NextTeleop(name = "Main TeleOp", group = "Competition")
+public class MainTeleOp extends NextOpMode {
 
     private static final double TRIGGER_THRESHOLD = 0.3;
     private static final double TURRET_STICK_DEADBAND = 0.08;
 
-    private final Robot robot = new Robot();
+    private final Robot robot;
 
-    // Driver 1 rising-edge states
-    private boolean prevG1DpadUp = false;
-    private boolean prevG1DpadDown = false;
-    private boolean prevG1Y = false;
-    private boolean prevG1Options = false;
-    private boolean prevG1A = false;
-    private boolean prevG1Back = false;
-
-    // Driver 2 rising-edge states
-    private boolean prevG2Y = false;
-    private boolean prevG2X = false;
-    private boolean prevG2DpadUp = false;
-    private boolean prevG2DpadLeft = false;
-    private boolean prevG2DpadRight = false;
-    private boolean prevG2DpadDown = false;
-    private boolean prevG2A = false;
-    private boolean prevG2B = false;
-    private boolean prevG2Back = false;
+    // Backing Gamepad snapshots updated each loop from PanelsDashboard combined gamepads so
+    // NextFTC CommandGamepad triggers work identically with Driver Station and Panels virtual gamepads.
+    private final Gamepad combinedGamepad1 = new Gamepad();
+    private final Gamepad combinedGamepad2 = new Gamepad();
 
     private boolean wasVisionAiming = false;
     private boolean hiveAutoTrackEnabled = false;
 
-    @Override
-    public void init() {
+    public MainTeleOp(Robot robot) {
+        super(robot, BulkReadHook.INSTANCE);
+        this.robot = robot;
         robot.initTeleOp(hardwareMap, telemetry);
-        resetEdgeStates();
     }
 
     @Override
-    public void init_loop() {
-        Gamepad g1 = robot.getDashboard().gamepad1(gamepad1);
+    public void disabledPeriodic() {
+        syncCombinedGamepads();
 
-        if (g1.dpad_up && !prevG1DpadUp) {
+        if (combinedGamepad1.dpad_up) {
             RobotConstants.IS_RED_ALLIANCE = true;
-        } else if (g1.dpad_down && !prevG1DpadDown) {
+        } else if (combinedGamepad1.dpad_down) {
             RobotConstants.IS_RED_ALLIANCE = false;
         }
-        prevG1DpadUp = g1.dpad_up;
-        prevG1DpadDown = g1.dpad_down;
 
         Telemetry joined = robot.getDashboard().getTelemetry();
         joined.addData("Alliance (D-Up=RED, D-Dn=BLUE)", RobotConstants.IS_RED_ALLIANCE ? "RED" : "BLUE");
-        joined.addData("TeleOp Status", "INIT - Verify Pinpoint, Turret, and Limelight");
+        joined.addData("TeleOp Status", "INIT (NextFTC v2) - Verify Pinpoint, Turret, and Limelight");
 
         robot.update();
     }
 
     @Override
     public void start() {
-        // Sync edge states on start so buttons held during INIT do not trigger false rising edges.
-        Gamepad g1 = robot.getDashboard().gamepad1(gamepad1);
-        Gamepad g2 = robot.getDashboard().gamepad2(gamepad2);
-        syncEdgeStates(g1, g2);
+        syncCombinedGamepads();
         wasVisionAiming = false;
         hiveAutoTrackEnabled = RobotConstants.TURRET_AUTO_TRACK_HIVE_ON_START;
+
+        CommandGamepad gp1 = new CommandGamepad(combinedGamepad1);
+        CommandGamepad gp2 = new CommandGamepad(combinedGamepad2);
+
+        // ---- Driver 1 Declarative NextFTC Trigger Bindings ----
+        gp1.y().onTrue(robot.drive.instant(robot.drive::toggleFieldCentric));
+
+        Trigger g1HeadingReset = gp1.a().or(() -> combinedGamepad1.options);
+        g1HeadingReset.onTrue(robot.drive.instant(() -> robot.drive.resetHeading(0.0)));
+
+        gp1.back().onTrue(Commands.instant(() -> robot.getDashboard().clearTrail()));
+
+        // ---- Driver 2 Declarative NextFTC Trigger Bindings ----
+        gp2.b().onTrue(Commands.instant(() -> {
+            robot.stopAllMechanisms();
+            wasVisionAiming = false;
+            hiveAutoTrackEnabled = false;
+        }));
+
+        gp2.back().onTrue(robot.turret.instant(() -> {
+            hiveAutoTrackEnabled = !hiveAutoTrackEnabled;
+            if (!hiveAutoTrackEnabled) {
+                robot.turret.stop();
+            }
+        }));
+
+        gp2.y().onTrue(robot.flywheel.instant(() -> {
+            if (robot.flywheel.getPreset() == FlywheelSubsystem.Preset.NORMAL) {
+                robot.flywheel.stop();
+            } else {
+                robot.flywheel.spinUp();
+            }
+        }));
+
+        gp2.x().onTrue(robot.flywheel.instant(() -> {
+            if (robot.flywheel.getPreset() == FlywheelSubsystem.Preset.FAR) {
+                robot.flywheel.stop();
+            } else {
+                robot.flywheel.spinUpFar();
+            }
+        }));
+
+        gp2.a().onTrue(robot.turret.instant(() -> {
+            robot.turret.stop();
+            robot.turret.zeroHere();
+            wasVisionAiming = false;
+        }));
+
+        gp2.dpadUp().onTrue(robot.turret.instant(() -> {
+            hiveAutoTrackEnabled = false;
+            wasVisionAiming = false;
+            robot.turret.setTargetAngleRad(0.0);
+        }));
+
+        gp2.dpadLeft().onTrue(robot.turret.instant(() -> {
+            hiveAutoTrackEnabled = false;
+            wasVisionAiming = false;
+            robot.turret.setTargetAngleRad(Math.PI / 2.0);
+        }));
+
+        gp2.dpadRight().onTrue(robot.turret.instant(() -> {
+            hiveAutoTrackEnabled = false;
+            wasVisionAiming = false;
+            robot.turret.setTargetAngleRad(-Math.PI / 2.0);
+        }));
+
+        gp2.dpadDown().onTrue(robot.turret.instant(() -> {
+            hiveAutoTrackEnabled = false;
+            wasVisionAiming = false;
+            robot.turret.setTargetAngleRad(Math.PI);
+        }));
     }
 
     @Override
-    public void loop() {
-        Gamepad g1 = robot.getDashboard().gamepad1(gamepad1);
-        Gamepad g2 = robot.getDashboard().gamepad2(gamepad2);
+    public void periodic() {
+        syncCombinedGamepads();
 
-        boolean autoChaseActive = handleDriver1(g1);
-        handleDriver2(g2);
+        boolean autoChaseActive = handleDriver1Continuous(combinedGamepad1);
+        handleDriver2Continuous(combinedGamepad2);
 
         Telemetry joined = robot.getDashboard().getTelemetry();
         joined.addData("Alliance", RobotConstants.IS_RED_ALLIANCE ? "RED" : "BLUE");
@@ -137,27 +195,19 @@ public class MainTeleOp extends OpMode {
         joined.addData("Target Hive", robot.getAllianceHiveLabel());
         joined.addData("Auto-Chase Active", autoChaseActive);
         joined.addData("Ready To Shoot", robot.isReadyToShoot());
-
-        syncEdgeStates(g1, g2);
-        robot.update();
     }
 
     @Override
-    public void stop() {
+    public void end() {
         robot.stop();
     }
 
-    private boolean handleDriver1(Gamepad g1) {
-        if (g1.y && !prevG1Y) {
-            robot.drive.toggleFieldCentric();
-        }
-        if ((g1.options && !prevG1Options) || (g1.a && !prevG1A)) {
-            robot.drive.resetHeading(0.0);
-        }
-        if (g1.back && !prevG1Back) {
-            robot.getDashboard().clearTrail();
-        }
+    private void syncCombinedGamepads() {
+        combinedGamepad1.copy(robot.getDashboard().gamepad1(gamepad1));
+        combinedGamepad2.copy(robot.getDashboard().gamepad2(gamepad2));
+    }
 
+    private boolean handleDriver1Continuous(Gamepad g1) {
         boolean slowMode = g1.left_trigger > TRIGGER_THRESHOLD;
         boolean autoChaseActive = false;
 
@@ -195,39 +245,7 @@ public class MainTeleOp extends OpMode {
         return autoChaseActive;
     }
 
-    private void handleDriver2(Gamepad g2) {
-        // Emergency stop all scoring/collection mechanisms on rising edge of B.
-        if (g2.b && !prevG2B) {
-            robot.stopAllMechanisms();
-            wasVisionAiming = false;
-            hiveAutoTrackEnabled = false;
-            return;
-        }
-
-        // Toggle continuous odometry Hive tracking on rising edge of Back.
-        if (g2.back && !prevG2Back) {
-            hiveAutoTrackEnabled = !hiveAutoTrackEnabled;
-            if (!hiveAutoTrackEnabled) {
-                robot.turret.stop();
-            }
-        }
-
-        // Flywheel speed toggles
-        if (g2.y && !prevG2Y) {
-            if (robot.flywheel.getPreset() == FlywheelSubsystem.Preset.NORMAL) {
-                robot.flywheel.stop();
-            } else {
-                robot.flywheel.spinUp();
-            }
-        }
-        if (g2.x && !prevG2X) {
-            if (robot.flywheel.getPreset() == FlywheelSubsystem.Preset.FAR) {
-                robot.flywheel.stop();
-            } else {
-                robot.flywheel.spinUpFar();
-            }
-        }
-
+    private void handleDriver2Continuous(Gamepad g2) {
         // Transfer / Smart Shoot control
         if (g2.left_bumper) {
             robot.transfer.reverse();
@@ -246,12 +264,8 @@ public class MainTeleOp extends OpMode {
             robot.transfer.stop();
         }
 
-        // Turret control (infinite 70T:110T rotation, wrapped to (-pi, pi])
-        if (g2.a && !prevG2A) {
-            robot.turret.stop();
-            robot.turret.zeroHere();
-            wasVisionAiming = false;
-        } else if (Math.abs(g2.right_stick_x) > TURRET_STICK_DEADBAND) {
+        // Continuous turret control (manual override, Limelight Hive Tags aim, or automatic two-sided Hive tracking)
+        if (Math.abs(g2.right_stick_x) > TURRET_STICK_DEADBAND) {
             robot.turret.setManualPower(-g2.right_stick_x);
             wasVisionAiming = false;
         } else if (g2.left_trigger > TRIGGER_THRESHOLD) {
@@ -271,65 +285,11 @@ public class MainTeleOp extends OpMode {
                 robot.turret.stop();
                 wasVisionAiming = false;
             }
-
-            if (g2.dpad_up && !prevG2DpadUp) {
-                hiveAutoTrackEnabled = false;
-                robot.turret.setTargetAngleRad(0.0);
-            } else if (g2.dpad_left && !prevG2DpadLeft) {
-                hiveAutoTrackEnabled = false;
-                robot.turret.setTargetAngleRad(Math.PI / 2.0);
-            } else if (g2.dpad_right && !prevG2DpadRight) {
-                hiveAutoTrackEnabled = false;
-                robot.turret.setTargetAngleRad(-Math.PI / 2.0);
-            } else if (g2.dpad_down && !prevG2DpadDown) {
-                hiveAutoTrackEnabled = false;
-                robot.turret.setTargetAngleRad(Math.PI);
-            } else if (hiveAutoTrackEnabled) {
+            if (hiveAutoTrackEnabled) {
                 robot.aimTurretAtAllianceHive();
             } else if (robot.turret.getControlMode() == TurretSubsystem.ControlMode.MANUAL) {
                 robot.turret.setManualPower(0.0);
             }
         }
-    }
-
-    private void resetEdgeStates() {
-        prevG1DpadUp = false;
-        prevG1DpadDown = false;
-        prevG1Y = false;
-        prevG1Options = false;
-        prevG1A = false;
-        prevG1Back = false;
-
-        prevG2Y = false;
-        prevG2X = false;
-        prevG2DpadUp = false;
-        prevG2DpadLeft = false;
-        prevG2DpadRight = false;
-        prevG2DpadDown = false;
-        prevG2A = false;
-        prevG2B = false;
-        prevG2Back = false;
-
-        wasVisionAiming = false;
-        hiveAutoTrackEnabled = false;
-    }
-
-    private void syncEdgeStates(Gamepad g1, Gamepad g2) {
-        prevG1DpadUp = g1.dpad_up;
-        prevG1DpadDown = g1.dpad_down;
-        prevG1Y = g1.y;
-        prevG1Options = g1.options;
-        prevG1A = g1.a;
-        prevG1Back = g1.back;
-
-        prevG2Y = g2.y;
-        prevG2X = g2.x;
-        prevG2DpadUp = g2.dpad_up;
-        prevG2DpadLeft = g2.dpad_left;
-        prevG2DpadRight = g2.dpad_right;
-        prevG2DpadDown = g2.dpad_down;
-        prevG2A = g2.a;
-        prevG2B = g2.b;
-        prevG2Back = g2.back;
     }
 }

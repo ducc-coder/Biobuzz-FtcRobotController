@@ -100,6 +100,15 @@ Because the 0–3.3 V analog encoder sits on the **70T servo shaft** rather than
    - If fast rotation causes a brief spike at the `3.3 V ↔ 0.0 V` analog seam, check `RobotConstants.TURRET_SEAM_JUMP_GUARD_RAD` (default `0.35 rad`).
 
 ### Step 3.4 — Tuning Turret Closed-Loop PD+kS in Panels
+
+#### Option A — Automated Tuning (`Auto PIDF Tuner`, Recommended)
+1. Ensure your turret analog calibration (`Step 3.3`: `TURRET_ZERO_VOLTAGE` and `TURRET_ANALOG_INVERTED`) and co-rotation check (`Step 2.4`) are already verified, with `±75°` of clear swing space around the turret.
+2. Select **`Auto PIDF Tuner`** (`AutoPidTunerOpMode`, group `Test`), press **`D-Pad Left / Right`** to select **`TURRET_PD_KS`**, then press **PLAY**.
+3. **Hold `A`** (deadman safety hold — releasing **`A`** or pressing **`B`** immediately stops the servos and restores your prior constants) through the `+kS`/`-kS` breakaway ramps, bounded relay oscillation, and verification steps until state reads `COMPLETE`.
+4. With `AUTO_APPLY_ON_COMPLETE = true`, tuned gains apply live automatically (press **`X`** to apply or **`Back`** to revert to backup). **Hold `Y`** afterward to run alternating step responses (`TURRET_VERIFY_STEP_DEG`) and inspect **`Turret Target (deg)`** vs **`Turret Angle (deg)`** in Panels Graph.
+5. Copy **`Copy TURRET_KP`**, **`Copy TURRET_KD`**, and **`Copy TURRET_KS`** from telemetry back into `RobotConstants.java` before matches.
+
+#### Option B — Manual Fine-Tuning in `Mechanism Hardware Test`
 In **`TURRET_MANUAL_AND_ANALOG_CAL`**:
 - Press **`X`** to test shortest-arc snap to **`0 rad` (`0°`)**.
 - Press **`Y`** to test shortest-arc snap to **`π rad` (`180°`)** (confirm it crosses `±180°` via the shortest path!).
@@ -116,6 +125,13 @@ In **`TURRET_MANUAL_AND_ANALOG_CAL`**:
 
 > **Safety First:** Wear safety glasses! Verify `FLYWHEEL_LEFT_REVERSED` (`false`) and `FLYWHEEL_RIGHT_REVERSED` (`true`) at low speed **before** commanding full velocity so both motors spin in the **launch direction** and both `Flywheel Left Vel (tps)` and `Flywheel Right Vel (tps)` report **positive** ticks/sec. Both motors use `ZeroPowerBehavior.FLOAT` so they coast down safely when stopped.
 
+### Option A — Automated PIDF Tuning (`Auto PIDF Tuner`, Recommended)
+1. Select **`Auto PIDF Tuner`** (`AutoPidTunerOpMode`, group `Test`), verify mode is **`FLYWHEEL_PIDF`** (`D-Pad Left / Right`), and press **PLAY**.
+2. **Hold `A`** (deadman safety hold — releasing **`A`** or pressing **`B`** coasts the wheels to a stop and restores prior constants) through the encoder sanity check, two-point open-loop `V_max` / `kF` characterization, closed-loop `kF` trim, and `kP` step optimization until `COMPLETE`.
+3. Press **`X`** to apply tuned gains (`Back` reverts to pre-tune backup; applied automatically when `AUTO_APPLY_ON_COMPLETE = true`). **Hold `Y`** afterward to alternate between `FLYWHEEL_IDLE_TICKS_PER_SEC` and `FLYWHEEL_TARGET_TICKS_PER_SEC` in Panels Graph (`Flywheel Target (tps)` vs `Flywheel Vel (tps)`).
+4. Copy **`Copy FLYWHEEL_KP`**, **`Copy FLYWHEEL_KI`**, **`Copy FLYWHEEL_KD`**, and **`Copy FLYWHEEL_KF`** from telemetry back into `RobotConstants.java`. *(Settings such as `REQUIRE_DEADMAN_HOLD` and step powers live in `AutoPidTunerSettings` in Panels Configurables.)*
+
+### Option B — Manual Tuning in `Mechanism Hardware Test`
 1. Run **`Mechanism Hardware Test`** and switch to **`FLYWHEEL_OPEN_LOOP_AND_PID`**.
 2. Open **Panels Graph** and add **`Flywheel Target (tps)`** and **`Flywheel Vel (tps)`** (plus `Flywheel Left Vel (tps)` and `Flywheel Right Vel (tps)` to check symmetry).
 3. **Measure Feedforward (`FLYWHEEL_KF`):**
@@ -173,7 +189,7 @@ Update these constants in `TeamCode/src/main/java/org/firstinspires/ftc/teamcode
 
 Before heading to **Robot & Field Inspection** at an official FTC event:
 
-- [ ] **Disable FTControl Panels!** Run the built-in **`Enable/Disable Panels`** OpMode on the Driver Station and set Panels to **DISABLED** so the Control Hub does not host an unauthorized web server on the competition field.
+- [ ] **Disable FTControl Panels & NextFTC Telemetry Server!** Run **`Enable/Disable Panels`** (set to **DISABLED**) AND **`Disable NextFTC Telemetry Server`** on the Driver Station so the Control Hub does not host web or NetworkTables (`:5810`) servers on the competition field.
 - [ ] **Copy all live-tuned values** from Panels Configurables back into `RobotConstants.java`, `PanelsSettings.java`, and `pedro/Constants.java`, then rebuild and deploy the APK.
 - [ ] **Confirm Alliance Selection:** Verify `Red Auto (BIOBUZZ)` / `Blue Auto (BIOBUZZ)` or `RobotConstants.IS_RED_ALLIANCE` matches your alliance before each match.
 - [ ] **Zero the Turret Before `INIT`:** Physically align the turret to your forward `0°` mark before pressing `INIT`.
