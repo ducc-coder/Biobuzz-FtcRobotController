@@ -81,7 +81,7 @@ public class PanelsDashboard {
 
         if (follower == null) {
             joinedTelemetry.addData("Status", "Follower not initialized");
-            joinedTelemetry.update();
+            PanelsTelemetry.INSTANCE.getFtcTelemetry().update();
             return;
         }
 
@@ -129,7 +129,7 @@ public class PanelsDashboard {
             joinedTelemetry.addData("Battery (V)", String.format(Locale.US, "%.2f", voltage));
         }
 
-        joinedTelemetry.update();
+        PanelsTelemetry.INSTANCE.getFtcTelemetry().update();
     }
 
     private void updateLights(Follower.Mode mode, double voltage, boolean isBusy) {
